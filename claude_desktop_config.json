@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "docx-filler": {
+      "command": "python",
+      "args": ["/Users/rodolphebeloncle/mcp-servers/docx-filler/src/mcp_docx_filler.py"],
+      "env": {}
+    }
+  }
+}

@@ -1,0 +1,206 @@
+services:
+  nginx:
+    image: nginx:alpine
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./nginx/conf:/etc/nginx/conf.d
+      - ./data/certbot/www:/var/www/certbot
+      - ./data/certbot/conf:/etc/letsencrypt
+      - /var/run/docker.sock:/var/run/docker.sock # Accès au socket Docker
+    depends_on:
+      - n8n
+    networks:
+      - n8n-network
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n
+    restart: unless-stopped
+    container_name: n8n
+    environment:
+      # Définit le port d'écoute de n8n (5678 par défaut).
+      - N8N_PORT=${N8N_PORT}
+      # Utilise PostgreSQL comme base de données.
+      - DB_TYPE=postgresdb
+      # Configuration de la base de données PostgreSQL.
+      - DB_POSTGRESDB_HOST=${DB_POSTGRESDB_HOST}
+      - DB_POSTGRESDB_PORT=${DB_POSTGRESDB_PORT}
+      - DB_POSTGRESDB_DATABASE=${DB_POSTGRESDB_DATABASE}
+      - DB_POSTGRESDB_USER=${DB_POSTGRESDB_USER}
+      - DB_POSTGRESDB_PASSWORD=${DB_POSTGRESDB_PASSWORD}
+
+      # Configuration de l'authentification.
+      - N8N_HOST=${N8N_HOST}
+      - WEBHOOK_URL=${WEBHOOK_URL}
+
+      - N8N_PROTOCOL=https
+      - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
+      # Important pour accepter les headers du proxy
+      - N8N_TRUST_PROXY=true
+      # Time Zone
+      - GENERIC_TIMEZONE=Europe/Paris
+      - TZ=Europe/Paris
+
+      # Optimisation mémoire et exécutions
+      # Limite les exécutions parallèles
+      - N8N_CONCURRENCY_PRODUCTION_LIMIT=10
+
+      # Augmente la mémoire Node.js (4GB)
+      - NODE_OPTIONS=--max-old-space-size=4096
+
+      # Optimise le traitement des workflows longs
+      # Désactive le timeout global
+      - N8N_TIMEOUT_WORKFLOW=0
+      # 1h timeout par exécution
+      - EXECUTIONS_TIMEOUT=3600
+
+      # Fonction : Définit si les données des exécutions réussies doivent être sauvegardées.
+      # Aucune donnée n'est conservée pour les exécutions réussies.
+      # Pourquoi ? Évite d'encombrer la base de données avec des logs inutiles si tout fonctionne correctement.
+      - EXECUTIONS_DATA_SAVE_ON_SUCCESS=none
+
+      # Fonction : Contrôle la sauvegarde des données lorsque une exécution échoue.
+      # Toutes les données des exécutions en échec sont conservées.
+      # Pourquoi ? Permet de déboguer les erreurs et analyser les problèmes.
+      - EXECUTIONS_DATA_SAVE_ON_ERROR=all
+
+      # Fonction : Détermine si les données des exécutions en cours sont sauvegardées.
+      # Ne sauvegarde pas les données des workflows en progression.
+      # Pourquoi ? Évite des écritures inutiles dans la base de données pour des états temporaires.
+      - EXECUTIONS_DATA_SAVE_ON_PROGRESS=false
+
+      # Fonction : Indique si les exécutions manuelles (déclenchées par un utilisateur) doivent être sauvegardées.
+      # Ignore les logs des exécutions manuelles.
+      - EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS=false
+
+      # Fonction : Active ou désactive le nettoyage automatique (pruning) des anciennes données d’exécution.
+      # Active la suppression automatique des vieilles entrées (selon les règles définies par les variables suivantes).
+      - EXECUTIONS_DATA_PRUNE=true
+
+      # Fonction : Définit l’âge maximal (en heures) avant suppression des données.
+      # Les données sont supprimées après 2 jours (48 heures).
+      # Pourquoi ? Garde un historique récent sans saturer la base de données.
+      - EXECUTIONS_DATA_MAX_AGE=1
+
+      # Fonction : Limite le nombre maximal d’entrées conservées avant nettoyage.
+      # Seulement 5000 exécutions sont conservées (les plus récentes).
+      # Pourquoi ? Évite une croissance infinie de la base de données.
+      - EXECUTIONS_DATA_PRUNE_MAX_COUNT=10
+
+      # Configuration du rate limiting
+      - N8N_RATE_LIMIT_ENABLED=true
+      - N8N_RATE_LIMIT_TRUST_PROXY=true # Fait confiance aux headers du proxy
+      - N8N_RATE_LIMIT_WINDOW=60000 # Fenêtre temporelle en ms (60s)
+      - N8N_RATE_LIMIT_MAX=60 # Nombre max de requêtes par fenêtre
+
+      # Variable  accessible via $env
+      - ENV=${ENV}
+      # === MAJ n8n 2.0 ===
+      # File access - utilise ";" comme séparateur
+      - N8N_RESTRICT_FILE_ACCESS_TO=/
+
+      # Réactiver ExecuteCommand/LocalFileTrigger (si nécessaire)
+      - NODES_EXCLUDE=[]
+    volumes:
+      - n8n_data:/home/node/.n8n
+    networks:
+      - n8n-network
+    depends_on:
+      - postgres
+    #   - robotframework
+
+  postgres:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=${DB_POSTGRESDB_DATABASE}
+      - POSTGRES_USER=${DB_POSTGRESDB_USER}
+      - POSTGRES_PASSWORD=${DB_POSTGRESDB_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    # Pour lancer le conteneur PostgreSQL et rentrer dans le conteneur
+    command: >
+      bash -c "
+      if ! command -v psql &>/dev/null; then
+        apk update && apk add postgresql-client;
+      fi;
+      docker-entrypoint.sh postgres"
+    networks:
+      - n8n-network
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    restart: on-failure
+    container_name: qdrant
+    environment:
+      # Clés API pour sécuriser l'accès au service Qdrant
+      - QDRANT__SERVICE__API_KEY=${QDRANT_API_KEY}
+      - QDRANT__SERVICE__READ_ONLY_API_KEY=${QDRANT_READ_ONLY_KEY}
+
+      # Restriction de la liaison réseau pour exposer uniquement en interne (optionnel mais recommandé)
+      - QDRANT__SERVICE__HTTP_PORT=6333
+      - QDRANT__SERVICE__GRPC_PORT=6334
+
+      - QDRANT__SERVICE__MAX_REQUEST_SIZE_MB=64
+
+      # Niveau de logs
+      - QDRANT__LOG_LEVEL=INFO
+
+    volumes:
+      # Persistance des données de vecteurs
+      - qdrant_data:/qdrant/storage
+    networks:
+      - n8n-network
+
+  certbot:
+    image: certbot/certbot:latest
+    container_name: certbot
+    restart: unless-stopped
+    volumes:
+      - ./data/certbot/www:/var/www/certbot
+      - ./data/certbot/conf:/etc/letsencrypt
+      - /var/run/docker.sock:/var/run/docker.sock
+    entrypoint: >
+      /bin/sh -c "
+      trap exit TERM;
+      while :; do
+        certbot renew --webroot -w /var/www/certbot --quiet;
+        docker kill -s HUP nginx;
+        sleep 12h;
+      done
+      "
+    networks:
+      - n8n-network
+
+  docx-filler:
+    build: .
+    container_name: docx-filler-mcp
+    environment:
+      - PYTHONUNBUFFERED=1
+      - FASTMCP_HOST=0.0.0.0
+      - FASTMCP_PORT=8000
+    volumes:
+      - ./documents:/app/documents  # Volume partagé pour les fichiers
+    networks:
+      - n8n-network
+    restart: unless-stopped
+    # MCP endpoint accessible sur http://docx-filler:8000/mcp depuis n8n
+
+volumes:
+  n8n_data:
+    external: true
+    name: robotframework-service_n8n_data
+
+  postgres_data:
+    external: true
+    name: robotframework-service_postgres_data
+
+  qdrant_data:
+    external: true
+    name: robotframework-service_qdrant_data
+
+networks:
+  n8n-network:
+    driver: bridge
